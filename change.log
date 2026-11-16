@@ -1,0 +1,11 @@
+# Change Log
+
+## 2026-11-16
+
+- Added a modular Bun/Elysia backend with CORS, Swagger documentation, and a configurable HTTP entry point.
+- Added chaos scenario/target catalogs, injection and abort controls, execution status, simulated topology, and event logs.
+- Added telemetry and health endpoints with VictoriaMetrics querying, a 1-second request timeout, and simulated fallback metrics.
+- Added a server-sent events stream for metrics, active chaos execution, topology, and recent logs.
+- Added environment examples and updated package scripts, runtime dependencies, and lockfiles.
+- Added project/architecture guidance and Repomix configuration and output documentation.
+- Removed the previous Dockerfile.
