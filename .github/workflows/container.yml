@@ -1,0 +1,100 @@
+name: CI and Publish Container
+
+on:
+  pull_request:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate application
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.16.1
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check
+        run: pnpm type-check
+
+      - name: Build application
+        run: pnpm build
+
+  container:
+    name: Build and publish image
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and publish container image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          PUBLISH_IMAGE: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          image="$(printf '%s\n' "$IMAGE_TAGS" | sed -n '1p')"
+          if [ -z "$image" ]; then
+            image="ghcr.io/${GITHUB_REPOSITORY,,}:ci"
+          fi
+
+          sudo podman build --tag "$image" .
+
+          if [ "$PUBLISH_IMAGE" != "true" ]; then
+            exit 0
+          fi
+
+          printf '%s' "$GITHUB_TOKEN" | sudo podman login ghcr.io \
+            --username "$GITHUB_ACTOR" \
+            --password-stdin
+
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || sudo podman tag "$image" "$tag"
+          done <<< "$IMAGE_TAGS"
+
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || sudo podman push "$tag"
+          done <<< "$IMAGE_TAGS"
