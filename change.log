@@ -19,3 +19,4 @@
 - Included package metadata and Drizzle directory in the runtime image.
 - Refreshed backend setup, architecture, and agent documentation; configured the Repomix context bundle and environment example files.
 - Added environment-file ignore rules and the Drizzle placeholder directory.
+- Added a WSL command cheatsheet for line-ending cleanup, environment loading, and managing GitHub secrets and variables.
