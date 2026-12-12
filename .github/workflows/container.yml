@@ -47,6 +47,9 @@ jobs:
     name: Build and publish image
     needs: validate
     runs-on: ubuntu-latest
+    outputs:
+      database_changed: ${{ steps.filter.outputs.database }}
+      app_changed: ${{ steps.filter.outputs.backend }}
     permissions:
       contents: read
       packages: write
@@ -114,12 +117,18 @@ jobs:
             [ -z "$tag" ] || sudo podman push "$tag"
           done <<< "$IMAGE_TAGS"
 
+  dispatch-deployment:
+    name: Dispatch deployment to mivein
+    needs: container
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
       - name: Dispatch deployment to mivein
-        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
         env:
           INFRA_DISPATCH_TOKEN: ${{ secrets.INFRA_DISPATCH_TOKEN }}
-          DB_CHANGED: ${{ steps.filter.outputs.database || 'false' }}
-          APP_CHANGED: ${{ steps.filter.outputs.backend || 'false' }}
+          DB_CHANGED: ${{ needs.container.outputs.database_changed || 'false' }}
+          APP_CHANGED: ${{ needs.container.outputs.app_changed || 'false' }}
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             DEPLOY_TAG="${GITHUB_REF_NAME}"
