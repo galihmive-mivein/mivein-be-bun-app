@@ -1,7 +1,7 @@
 // src/modules/telemetry/telemetry.service.ts
 import { chaosService } from '../chaos/chaos.service';
 
-const VM_URL = process.env.VICTORIA_METRICS_URL || 'http://192.168.200.200:8428';
+const VM_URL = process.env.VM_URL || 'http://victoriametrics.service.consul:8428';
 
 export interface TelemetryMetrics {
 	rps: number;

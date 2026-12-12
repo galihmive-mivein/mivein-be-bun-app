@@ -1,6 +1,6 @@
 // src/modules/chaos/chaos.routes.ts
 import { Elysia, t } from 'elysia';
-import { chaosService, CHAOS_TYPES, SERVERS } from './chaos.service';
+import { chaosService, ChaosHttpError, CHAOS_TYPES, SERVERS } from './chaos.service';
 
 export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 	.get('/scenarios', () => ({
@@ -24,14 +24,23 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 	})
 	.post(
 		'/inject',
-		({ body }) => {
+		async ({ body, set }) => {
 			const { chaosId, targetId, durationSec } = body;
-			const execution = chaosService.inject(chaosId, targetId, durationSec ?? 25);
-			return {
-				success: true,
-				message: `Fault injection triggered on ${targetId}`,
-				data: execution
-			};
+			try {
+				const execution = await chaosService.inject(chaosId, targetId, durationSec ?? 25);
+				return {
+					success: true,
+					message: `Fault injection triggered on ${targetId}`,
+					data: execution
+				};
+			} catch (err) {
+				if (err instanceof ChaosHttpError) {
+					set.status = err.statusCode;
+					return { success: false, message: err.message };
+				}
+				set.status = 502;
+				return { success: false, message: err instanceof Error ? err.message : 'Failed to inject chaos' };
+			}
 		},
 		{
 			body: t.Object({
@@ -43,15 +52,24 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 	)
 	.post(
 		'/trigger', // Legacy compatibility endpoint
-		({ body }) => {
+		async ({ body, set }) => {
 			const { target, action } = body;
 			const chaosId = action === 'restart' ? 'container-kill' : action;
-			const execution = chaosService.inject(chaosId, target, 25);
-			return {
-				success: true,
-				message: `Chaos triggered on ${target}`,
-				data: execution
-			};
+			try {
+				const execution = await chaosService.inject(chaosId, target, 25);
+				return {
+					success: true,
+					message: `Chaos triggered on ${target}`,
+					data: execution
+				};
+			} catch (err) {
+				if (err instanceof ChaosHttpError) {
+					set.status = err.statusCode;
+					return { success: false, message: err.message };
+				}
+				set.status = 502;
+				return { success: false, message: err instanceof Error ? err.message : 'Failed to trigger chaos' };
+			}
 		},
 		{
 			body: t.Object({
@@ -60,11 +78,20 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 			})
 		}
 	)
-	.post('/abort', () => {
-		const aborted = chaosService.abort();
-		return {
-			success: true,
-			message: aborted ? 'Active chaos test aborted and rolled back' : 'No active test to abort',
-			data: aborted
-		};
+	.post('/abort', async ({ set }) => {
+		try {
+			const aborted = await chaosService.abort();
+			return {
+				success: true,
+				message: aborted ? 'Active chaos test aborted and rolled back' : 'No active test to abort',
+				data: aborted
+			};
+		} catch (err) {
+			if (err instanceof ChaosHttpError) {
+				set.status = err.statusCode;
+				return { success: false, message: err.message };
+			}
+			set.status = 502;
+			return { success: false, message: err instanceof Error ? err.message : 'Failed to abort chaos' };
+		}
 	});

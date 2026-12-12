@@ -60,6 +60,28 @@ export interface ActiveExecution {
 	status: 'RUNNING' | 'COMPLETED' | 'ABORTED';
 	currentFlowSteps: FlowStep[];
 	currentTopology: NodeStatus[];
+	attackUid?: string;
+	resolvedHost?: string;
+	resolvedIp?: string;
+}
+
+export class ChaosHttpError extends Error {
+	constructor(
+		public readonly statusCode: number,
+		message: string
+	) {
+		super(message);
+		this.name = 'ChaosHttpError';
+	}
+}
+
+interface AutomationInjectResponse {
+	execution_id: string;
+	attack_uid: string;
+	resolved_host: string;
+	resolved_ip: string;
+	status: string;
+	expires_at: string;
 }
 
 export const SERVERS: ServerOption[] = [
@@ -346,9 +368,64 @@ class ChaosService {
 		}
 	}
 
-	public inject(chaosId: string, targetId: string, durationSec = 25) {
+	private getAutomationConfig() {
+		const url = (process.env.AUTOMATION_URL || 'http://automation-runner-1.node.consul:8000').replace(/\/+$/, '');
+		const token = process.env.AUTOMATION_TOKEN || '';
+		return { url, token };
+	}
+
+	public async inject(chaosId: string, targetId: string, durationSec = 25): Promise<ActiveExecution> {
+		if (this.activeExecution?.status === 'RUNNING') {
+			throw new ChaosHttpError(409, `Chaos experiment '${this.activeExecution.id}' is already running on ${this.activeExecution.targetId}`);
+		}
+
 		const server = SERVERS.find((s) => s.id === targetId) || { label: targetId };
 		const chaos = CHAOS_TYPES.find((c) => c.id === chaosId) || { name: chaosId };
+		const executionId = `exec-${Date.now()}`;
+
+		let attackUid: string | undefined;
+		let resolvedHost: string | undefined;
+		let resolvedIp: string | undefined;
+
+		if (chaosId === 'network-partition' && ['db-primary', 'db-replica'].includes(targetId)) {
+			const { url, token } = this.getAutomationConfig();
+			let res: Response;
+			try {
+				res = await fetch(`${url}/api/v1/chaos/inject`, {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						...(token ? { Authorization: `Bearer ${token}` } : {})
+					},
+					body: JSON.stringify({
+						execution_id: executionId,
+						chaos_type: 'network-partition',
+						target_id: targetId,
+						duration_sec: durationSec
+					}),
+					signal: AbortSignal.timeout(10_000)
+				});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				this.addLog(`❌ [AUTOMATION] Failed to reach automation controller: ${msg}`, 'error');
+				throw new ChaosHttpError(502, `Automation controller unreachable: ${msg}`);
+			}
+
+			if (!res.ok) {
+				const errText = await res.text().catch(() => '');
+				this.addLog(`❌ [AUTOMATION] Inject rejected (HTTP ${res.status}): ${errText}`, 'error');
+				throw new ChaosHttpError(res.status === 409 ? 409 : 502, `Automation controller error (HTTP ${res.status}): ${errText}`);
+			}
+
+			const data = (await res.json()) as AutomationInjectResponse;
+			attackUid = data.attack_uid;
+			resolvedHost = data.resolved_host;
+			resolvedIp = data.resolved_ip;
+			this.addLog(
+				`>>> [AUTOMATION] Network partition injected on ${data.resolved_host} (${data.resolved_ip}), attack UID: ${data.attack_uid}`,
+				'warn'
+			);
+		}
 
 		const initialFlowSteps: FlowStep[] = [
 			{ step: 1, text: `${server.label}: Fault injection active`, status: 'active' },
@@ -357,7 +434,7 @@ class ChaosService {
 		];
 
 		const execution: ActiveExecution = {
-			id: `exec-${Date.now()}`,
+			id: executionId,
 			chaosId,
 			targetId,
 			durationSec,
@@ -365,7 +442,10 @@ class ChaosService {
 			startedAt: new Date().toISOString(),
 			status: 'RUNNING',
 			currentFlowSteps: initialFlowSteps,
-			currentTopology: computeTopology(chaosId, targetId)
+			currentTopology: computeTopology(chaosId, targetId),
+			...(attackUid ? { attackUid } : {}),
+			...(resolvedHost ? { resolvedHost } : {}),
+			...(resolvedIp ? { resolvedIp } : {})
 		};
 
 		this.activeExecution = execution;
@@ -374,8 +454,39 @@ class ChaosService {
 		return execution;
 	}
 
-	public abort() {
+	public async abort(): Promise<ActiveExecution | null> {
 		if (!this.activeExecution) return null;
+
+		if (this.activeExecution.attackUid && this.activeExecution.resolvedIp) {
+			const { url, token } = this.getAutomationConfig();
+			let res: Response;
+			try {
+				res = await fetch(`${url}/api/v1/chaos/abort`, {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						...(token ? { Authorization: `Bearer ${token}` } : {})
+					},
+					body: JSON.stringify({
+						execution_id: this.activeExecution.id,
+						attack_uid: this.activeExecution.attackUid,
+						target_ip: this.activeExecution.resolvedIp
+					}),
+					signal: AbortSignal.timeout(10_000)
+				});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				this.addLog(`❌ [AUTOMATION] Failed to abort via automation controller: ${msg}`, 'error');
+				throw new ChaosHttpError(502, `Automation controller abort unreachable: ${msg}`);
+			}
+
+			if (!res.ok) {
+				const errText = await res.text().catch(() => '');
+				this.addLog(`❌ [AUTOMATION] Abort failed (HTTP ${res.status}): ${errText}`, 'error');
+				throw new ChaosHttpError(502, `Automation controller abort failed (HTTP ${res.status}): ${errText}`);
+			}
+		}
+
 		this.addLog(`🛑 [BACKEND] ABORT: Rolling back fault injection for ${this.activeExecution.chaosId}...`, 'error');
 		this.activeExecution.status = 'ABORTED';
 		const prev = this.activeExecution;
