@@ -1,23 +1,44 @@
-# mivein-be-bun-app
+# Mivein Backend (`mivein-be-bun-app`)
 
-To install dependencies:
+Stateless backend API and observability bridge built with **Bun** and **Elysia.js** for the Mivein platform.
 
-```bash
-bun install
+## Quickstart (Local Development)
+
+1. **Install dependencies:**
+   ```bash
+   bun install
+   ```
+
+2. **Configure environment:**
+   ```bash
+   cp .env.example .env
+   ```
+   Adjust `PORT`, `ALLOWED_ORIGINS`, and `VM_URL` in `.env` as needed.
+
+3. **Start development server:**
+   ```bash
+   bun run dev
+   ```
+   - API base URL: `http://localhost:3000`
+   - Swagger UI: `http://localhost:3000/swagger`
+
+## Project Structure
+
+```text
+src/
+├── index.ts              # Server bootstrap (0.0.0.0:$PORT)
+├── app.ts                # Elysia app setup, CORS, Swagger, & route registration
+├── modules/
+│   ├── telemetry/        # VictoriaMetrics integration
+│   ├── chaos/            # Chaos engineering endpoints
+│   └── topology/         # Cluster topology endpoints
+└── db/                   # Reserved for future Drizzle ORM schema
 ```
 
-To run:
+## AI Context Bundle
+
+To generate an updated AI context bundle (`mivein-be.md`), run from the repository root:
 
 ```bash
-bun run index.ts
+repomix
 ```
-
-To type check:
-
-```bash
-bun check
-```
-
-Run `bun fmt` to format the code.
-
-This project was created using `bun init` in bun v1.4.4. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.

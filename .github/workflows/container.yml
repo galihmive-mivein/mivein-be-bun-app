@@ -54,6 +54,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Detect changed paths
+        id: filter
+        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            database:
+              - 'src/db/**'
+              - 'drizzle/**'
+            backend:
+              - 'src/**'
+              - '!src/db/**'
+              - 'package.json'
+              - 'Dockerfile'
+
       - name: Install Podman
         run: |
           sudo apt-get update
@@ -98,3 +113,27 @@ jobs:
           while IFS= read -r tag; do
             [ -z "$tag" ] || sudo podman push "$tag"
           done <<< "$IMAGE_TAGS"
+
+      - name: Dispatch deployment to mivein
+        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          INFRA_DISPATCH_TOKEN: ${{ secrets.INFRA_DISPATCH_TOKEN }}
+          DB_CHANGED: ${{ steps.filter.outputs.database || 'false' }}
+          APP_CHANGED: ${{ steps.filter.outputs.backend || 'false' }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            DEPLOY_TAG="${GITHUB_REF_NAME}"
+          else
+            DEPLOY_TAG="sha-${GITHUB_SHA::7}"
+          fi
+
+          curl --fail-with-body -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${INFRA_DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/galihmive-mivein/mivein/dispatches" \
+            -d "$(jq -n \
+              --arg image_tag "$DEPLOY_TAG" \
+              --arg db_changed "$DB_CHANGED" \
+              --arg app_changed "$APP_CHANGED" \
+              '{event_type: "deploy-bun-backend", client_payload: {image_tag: $image_tag, db_changed: $db_changed, app_changed: $app_changed}}')"

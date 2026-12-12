@@ -1,64 +1,58 @@
-# AGENTS.md - Global Project Guidelines
+# AGENTS.md - Backend Project Guidelines (`mivein-be-bun-app`)
 
-Selalu diawali membaca file berikut:
+Always start by reading:
 `docs/read-first.md`
 
-
-Dokumen ini berisi panduan global untuk AI Coding Agent saat bekerja pada repository ini.
+This file provides authoritative instructions for AI Coding Agents working on the Mivein backend service.
 
 ---
 
-## 1. Tech Stack
-| Kategori | Spesifikasi / Tools |
-| :--- | :--- |
-| **Language** | TypeScript |
-| **Runtime & Framework** | Bun v1.4.4, Elysia.js v1.4.30 |
-| **Elysia Plugins** | • `@elysiajs/swagger` v1.3.1<br>• `@elysiajs/cors` v1.4.2<br>• `elysia-helmet` v3.1.0<br>• `elysia-compression` v0.0.7 |
-| **Schema & Validation** | TypeBox (`@sinclair/typebox`) |
-| **Database & ORM** | PostgreSQL, Drizzle ORM |
-| **Infrastructure & HA** | PgBouncer, Consul, Patroni |
-| **Package Manager** | `pnpm` |
+## 1. Tech Stack & Implementation Status
+
+| Category | Active (Implemented) | Planned (Not Yet Implemented) |
+| :--- | :--- | :--- |
+| **Runtime & Language** | Bun (`v1.4.4`), TypeScript (strict) | — |
+| **Web Framework** | Elysia.js (`v1.4.30`) | — |
+| **Installed Plugins** | `@elysiajs/cors`, `@elysiajs/swagger` | `elysia-helmet`, `elysia-compression` |
+| **Validation & Schema** | TypeBox (`elysia` built-in `t.*`) | — |
+| **Database & ORM** | *None* (`src/db/index.ts` is currently empty) | PostgreSQL + Drizzle ORM (`drizzle-kit`) |
+| **Infra & Deployment** | Nomad Pack (`bun_backend`), Podman, Consul, VictoriaMetrics | PgBouncer (`master.postgres-cluster.service.consul`) |
+| **Package Manager** | `bun` (do not use `pnpm` or `npm` lockfiles) | — |
 
 ---
 
 ## 2. Project Architecture
-Repository ini mengikuti pola **Modular Monolith** dan ditulis di `src/folder-structure.md`.
+
+This repository follows a **Modular Monolith** pattern:
+- `src/index.ts`: Server entrypoint listening on `0.0.0.0:${PORT:-3000}`.
+- `src/app.ts`: Elysia application instance, CORS setup, Swagger plugin, and module router mounting.
+- `src/modules/telemetry/`: Metrics bridge forwarding/querying VictoriaMetrics (`VM_URL`).
+- `src/modules/chaos/`: Chaos testing and fault-injection endpoints.
+- `src/modules/topology/`: Service topology discovery endpoints.
+- `src/db/`: Reserved for future Drizzle schema and database client (currently empty—do not import from here yet).
 
 ---
 
 ## 3. Essential Commands
 
-### Build & Development
-- Install dependensi: `pnpm install`
-- Jalankan local dev server: `pnpm dev -- --host`
-- Build produksi: `pnpm build`
+Use `bun` for all dependency management and script execution:
 
-### Testing & Verification
-- Unit & Integration tests: `pnpm test`
-- E2E tests: `pnpm test:e2e`
-- Type checking: `pnpm type-check`
+```bash
+# Install dependencies
+bun install
 
-### Linting & Formatting
-- Check linter: `pnpm lint`
-- Auto-fix lint & format: `pnpm format`
+# Run local development server (with watch mode)
+bun run dev
 
----
-
-## 4. Execution Rules for AI
-1. **Verifikasi**: Jalankan `pnpm type-check` dan `pnpm lint` sebelum menyelesaikan tugas.
-2. **Keamanan**: Jangan pernah menaruh *hardcoded credentials*, API keys, atau rahasia lainnya di dalam kode.
-3. **Dokumentasi**: Update berkas `.md` jika ada perubahan pada struktur project atau perintah penting.
+# Type-check TypeScript
+bun x tsc --noEmit
+```
 
 ---
 
-## 5. Rules & Conventions
+## Execution Environment (WSL Debian Mandate)
 
-### Kode & Arsitektur
-- **Strict TypeScript:** Tulis kode yang *type-safe* sepenuhnya tanpa `any` secara implisit.
-- **Elysia Standards:** Manfaatkan fitur native Elysia seperti `t.Object` dari TypeBox untuk schema validation agar otomatis terhubung ke Swagger.
-- **Drizzle ORM:** Prioritaskan sintaks query builder milik Drizzle untuk performa maksimal dan efisiensi eksekusi di atas runtime Bun.
-
-### Workflow & Package Management
-- Selalu gunakan **`pnpm`** sebagai *package manager* untuk instalasi dependensi dan eksekusi skrip.
-- Eksekusi runtime dilakukan melalui engine **Bun**.
-
+- All CLI validation, infrastructure provisioning, and runtime commands (`ansible-playbook`, `ansible-lint`, `yamllint`, `tofu`, `nomad-pack`, `sops`, `bun`, `gh`) **MUST** be executed inside the **WSL Debian** environment.
+- Normal `git` commands may run directly from the active shell (PowerShell/CMD or WSL) without `wsl -d Debian`; this exception does not apply to the validation, infrastructure, provisioning, or runtime commands above.
+- If the agent terminal is running on a Windows host shell (PowerShell/CMD), prefix commands with `wsl -d Debian -- bash -lc "<command>"` and convert Windows paths (`D:\...`) to WSL paths (`/mnt/d/...`).
+- When creating or editing shell scripts, `.env` files, or templates from Windows, ensure line endings are **LF** (`\n`), never CRLF (`\r\n`).

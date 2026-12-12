@@ -25,6 +25,8 @@ ENV NODE_ENV=production \
 
 COPY --from=dependencies --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/dist ./dist
+COPY --chown=bun:bun package.json ./
+COPY --chown=bun:bun drizzle ./drizzle
 
 USER bun
 

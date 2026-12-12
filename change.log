@@ -9,3 +9,13 @@
 - Added environment examples and updated package scripts, runtime dependencies, and lockfiles.
 - Added project/architecture guidance and Repomix configuration and output documentation.
 - Removed the previous Dockerfile.
+
+## 2026-12-12
+
+- Added network-partition chaos delegation to the automation controller, including authentication, timeout/error handling, attack metadata, and remote abort support.
+- Updated chaos routes to await execution and return appropriate HTTP error statuses; added focused service tests for inject and abort behavior.
+- Changed the telemetry default to the Consul VictoriaMetrics service URL.
+- Updated the container workflow to detect backend/database changes and dispatch deployment events to the infrastructure repository.
+- Included package metadata and Drizzle directory in the runtime image.
+- Refreshed backend setup, architecture, and agent documentation; configured the Repomix context bundle and environment example files.
+- Added environment-file ignore rules and the Drizzle placeholder directory.
