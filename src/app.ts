@@ -5,6 +5,7 @@ import { streamModule } from './modules/stream';
 import { chaosRoutes } from './modules/chaos/chaos.routes';
 import { telemetryRoutes } from './modules/telemetry/telemetry.routes';
 import { topologyRoutes } from './modules/topology/topology.routes';
+import { notesRoutes } from './modules/notes/notes.routes';
 
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173,https://mivein.site')
 	.split(',')
@@ -37,4 +38,5 @@ export const app = new Elysia()
 	.use(streamModule)
 	.use(chaosRoutes)
 	.use(telemetryRoutes)
-	.use(topologyRoutes);
+	.use(topologyRoutes)
+	.use(notesRoutes);

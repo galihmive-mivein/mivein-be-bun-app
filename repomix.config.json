@@ -27,6 +27,10 @@
       "**/drizzle/**",
       "**/bun.lock",
       "**/bun.lockb",
+      "mivein-be.md",
+      "mivein.md",
+      "docs.md",
+      "repomix*.md",
       ".env",
       ".env.*",
       "!.env.example",
@@ -35,6 +39,8 @@
       "**/*.bak",
       "**/*.bac",
       "mivein-be.md",
+      "mivein.md",
+      "docs.md",
       "repomix*.md"
     ]
   },

@@ -12,6 +12,8 @@ Changes to environment variables, health endpoints, or container ports must stay
 | `NODE_ENV` | `development` | Runtime environment flag (`production` in Nomad). |
 | `ALLOWED_ORIGINS` | `*` / frontend URL | Comma-separated CORS origins for `mivein-fe-svelte-app`. |
 | `VM_URL` | `http://...` | VictoriaMetrics endpoint on Observer LXC (`VMID 604`) used by `telemetry`. |
+| `AUTOMATION_URL` | `http://...` | Automation controller HTTP API endpoint used by the `chaos` module. |
+| `AUTOMATION_TOKEN` | *(secret)* | Bearer token (`Authorization: Bearer`) sent to `AUTOMATION_URL` to authorize chaos/automation requests. |
 
 ## CI/CD & Container Image
 - Container images are built via `Dockerfile` (Bun runtime) and published to `ghcr.io/galihmive-mivein/mivein-be-bun-app`.

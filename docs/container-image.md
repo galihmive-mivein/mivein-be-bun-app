@@ -16,5 +16,8 @@ podman pull ghcr.io/galihmive-mivein/mivein-be-bun-app:latest
 podman run --rm -p 3000:3000 ghcr.io/galihmive-mivein/mivein-be-bun-app:latest
 ```
 
-Set the package visibility in GitHub Packages if it should be publicly
-pullable; newly published packages may otherwise be private.
+Keep the package visibility in GitHub Packages set to **Public** so
+`nomad-driver-podman` on the homelab cluster can pull
+`ghcr.io/galihmive-mivein/mivein-be-bun-app` without managing registry token
+rotation on Nomad hosts. Newly published packages may otherwise default to
+private.

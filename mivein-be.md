@@ -51,11 +51,16 @@ docs/
 src/
   db/
     index.ts
+    schema.ts
   modules/
     chaos/
       chaos.routes.ts
       chaos.service.test.ts
       chaos.service.ts
+    notes/
+      notes.routes.ts
+      notes.schema.ts
+      notes.service.ts
     telemetry/
       telemetry.routes.ts
       telemetry.service.ts
@@ -67,8 +72,10 @@ src/
 .dockerignore
 .gitignore
 AGENTS.md
+cheatsheet.md
 CLAUDE.md
 Dockerfile
+drizzle.config.ts
 index.ts
 package.json
 README.md
@@ -79,6 +86,315 @@ variable.env.example
 ````
 
 # Files
+
+## File: src/db/schema.ts
+````typescript
+import { pgTable, serial, text, timestamp, varchar } from 'drizzle-orm/pg-core';
+export const chaosNotes = pgTable('chaos_notes', {
+	id: serial('id').primaryKey(),
+	title: varchar('title', { length: 120 }).notNull(),
+	content: text('content').notNull(),
+	servedByIp: varchar('served_by_ip', { length: 64 }).notNull(),
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+});
+````
+
+## File: src/modules/notes/notes.routes.ts
+````typescript
+import { Elysia } from 'elysia';
+import { createNoteBody } from './notes.schema';
+import { createNote, listNotes } from './notes.service';
+const temporarilyUnavailable = { error: 'Database is temporarily unavailable. Retry after failover completes.' };
+export const notesRoutes = new Elysia({ prefix: '/api/v1/notes' })
+	.get('/', async ({ set }) => {
+		try {
+			return { data: await listNotes() };
+		} catch {
+			set.status = 503;
+			return temporarilyUnavailable;
+		}
+	})
+	.post(
+		'/',
+		async ({ body, set }) => {
+			try {
+				set.status = 201;
+				return { data: await createNote(body.title, body.content) };
+			} catch {
+				set.status = 503;
+				return temporarilyUnavailable;
+			}
+		},
+		{ body: createNoteBody }
+	);
+````
+
+## File: src/modules/notes/notes.schema.ts
+````typescript
+import { t } from 'elysia';
+export const createNoteBody = t.Object({
+	title: t.String({ minLength: 1, maxLength: 120 }),
+	content: t.String({ minLength: 1, maxLength: 1000 })
+});
+````
+
+## File: src/modules/notes/notes.service.ts
+````typescript
+import { desc, sql } from 'drizzle-orm';
+import { db } from '../../db';
+import { chaosNotes } from '../../db/schema';
+type RetryOptions = { retries: number; delayMs: number };
+const sleep = (delayMs: number) => new Promise((resolve) => setTimeout(resolve, delayMs));
+/** Retries brief PgBouncer disconnects while Patroni promotes a new primary. */
+export async function withDbRetry<T>(
+	operation: () => Promise<T>,
+	{ retries, delayMs }: RetryOptions = { retries: 3, delayMs: 600 }
+): Promise<T> {
+	let lastError: unknown;
+	for (let attempt = 0; attempt <= retries; attempt += 1) {
+		try {
+			return await operation();
+		} catch (error) {
+			lastError = error;
+			if (attempt < retries) await sleep(delayMs);
+		}
+	}
+	throw lastError;
+}
+export async function createNote(title: string, content: string) {
+	const [note] = await withDbRetry(() =>
+		db
+			.insert(chaosNotes)
+			.values({ title, content, servedByIp: sql<string>`coalesce(host(inet_server_addr()), 'unknown')` })
+			.returning()
+	);
+	if (!note) throw new Error('PostgreSQL did not return the inserted note');
+	return note;
+}
+export function listNotes() {
+	return withDbRetry(() => db.select().from(chaosNotes).orderBy(desc(chaosNotes.id)).limit(25));
+}
+````
+
+## File: drizzle.config.ts
+````typescript
+import { defineConfig } from 'drizzle-kit';
+export default defineConfig({
+	dialect: 'postgresql',
+	schema: './src/db/schema.ts',
+	out: './drizzle',
+	dbCredentials: { url: process.env.DIRECT_DATABASE_URL! }
+});
+````
+
+## File: docs/bun-task.sct.md
+````markdown
+Berdasarkan arsitektur dashboard **Chaos Matrix** dan portal **Mivein**, service backend (Bun) perlu menyediakan API yang terbagi ke dalam beberapa kategori data utama:
+
+---
+
+### 1. Data Telemetry & System Metrics (Observability)
+
+Sesuai dengan header dashboard yang menampilkan status realtime, backend menyediakan endpoint telemetry:
+
+* **Metrics Ingestion & Query**:
+* `GET /api/v1/telemetry/metrics`: Mengembalikan data realtime untuk **RPS** (Requests Per Second), **Error Rate (%)**, dan **Latency p99 (ms)**.
+* `GET /api/v1/telemetry/health`: Mengembalikan status kesehatan agregat sistem (`HEALTHY`, `DEGRADED`, atau `CRITICAL`).
+
+
+* **System & Event Logs**:
+* `GET /api/v1/telemetry/logs`: Mengambil daftar riwayat log aktivitas dan skenario chaos (dengan filter query berdasarkan level: `info`, `warn`, `error`, `success`).
+* `POST /api/v1/telemetry/logs`: Menerima dorongan event log baru dari agent/collector (seperti Alloy atau VictoriaLogs).
+
+
+
+---
+
+### 2. Data Skenario Chaos & Orchestration
+
+Untuk menjalankan dan mengontrol fault injection pada Chaos Matrix:
+
+* **Katalog Skenario & Server**:
+* `GET /api/v1/chaos/scenarios`: Mengembalikan daftar tipe gangguan (*chaos types*) beserta tingkat risiko (*low, medium, high*), deskripsi, dan peruntukan layer (*proxmox* / *nomad*).
+* `GET /api/v1/chaos/targets`: Mengembalikan daftar server/container yang kompatibel dan statusnya.
+
+
+* **Kontrol Eksekusi Chaos**:
+* `POST /api/v1/chaos/inject`: Memicu stimulasi atau pemutusan akses (seperti *network partition*, *OOM*, *CPU stress*, *latency injection*).
+* `POST /api/v1/chaos/abort`: Membatalkan pengujian chaos yang sedang berjalan dan melakukan *rollback* ke keadaan baseline.
+* `GET /api/v1/chaos/status/:execution_id`: Tracking progress persentase durasi, remaining time, dan langkah-langkah *recovery sequence*.
+
+
+
+---
+
+### 3. Data Topologi & Cluster State
+
+Data yang merefleksikan status fisik/virtual dari node infrastructure:
+
+* **Nodes Status & Load**:
+* `GET /api/v1/topology/nodes`: Mengembalikan daftar node (Cloudflared, HAProxy, Backend Bun, PgBouncer, DB Primary/Replica, Consul, Observer) beserta statusnya (`online`, `degraded`, `offline`, `spawning`) dan beban kerja saat ini (misal: `42%`, `FAULT`, `QUORUM`).
+
+
+
+---
+
+### 4. Data Operasional Aplikasi & Portfolio Admin
+
+Sebagai backend untuk portal portfolio utama (`mivein.site`):
+
+* **Proyek & Content Management**:
+* `GET /api/v1/projects`: Mengambil list karya/proyek sysadmin, DevOps, dan hardware/IoT.
+* `GET /api/v1/stats`: Data statistik portofolio, jam terbang, atau jumlah pengujian chaos yang telah diselesaikan.
+
+
+* **Authentication & Admin Control**:
+* `POST /api/v1/auth/login` & `POST /api/v1/auth/refresh`: Autentikasi JWT untuk akses dashboard admin (`admin.mivein.site`).
+
+
+
+---
+
+Apakah Anda ingin membuat draf **OpenAPI / Swagger Specification (YAML)** untuk endpoint-endpoint di atas agar bisa langsung diimplementasikan pada Bun?
+````
+
+## File: docs/container-image.md
+````markdown
+# CI container image
+
+The GitHub Actions workflow in `.github/workflows/container.yml` type-checks and
+builds the application, and uses Podman to build the container image for pull
+requests and branch pushes without publishing it.
+
+Pushes to `main` publish `ghcr.io/galihmive-mivein/mivein-be-bun-app` with
+`main`, `latest`, and commit-SHA tags. Pushing a `v*` tag publishes matching
+version and commit-SHA tags. The workflow uses `GITHUB_TOKEN`; no registry
+secret is required.
+
+Pull and run the published image with Podman:
+
+```sh
+podman pull ghcr.io/galihmive-mivein/mivein-be-bun-app:latest
+podman run --rm -p 3000:3000 ghcr.io/galihmive-mivein/mivein-be-bun-app:latest
+```
+
+Keep the package visibility in GitHub Packages set to **Public** so
+`nomad-driver-podman` on the homelab cluster can pull
+`ghcr.io/galihmive-mivein/mivein-be-bun-app` without managing registry token
+rotation on Nomad hosts. Newly published packages may otherwise default to
+private.
+````
+
+## File: docs/folder-structure.sct.md
+````markdown
+src/
+├── config/                  # Konfigurasi aplikasi & environment variables
+│   └── env.ts               # Validasi Bun.env (port, db URL, secret keys)
+│
+├── db/                      # Koneksi & Skema Database Global
+│   ├── index.ts             # Client Drizzle ORM / PgBouncer connection
+│   └── schema/              # Definisi tabel PostgreSQL (Drizzle schema)
+│       ├── chaos.ts
+│       ├── telemetry.ts
+│       └── index.ts
+│
+├── modules/                 # Modul Bisnis Utama (Feature-First)
+│   ├── chaos/               # Domain Chaos Matrix & Fault Injection
+│   │   ├── chaos.controller.ts  # Menangani HTTP Req/Res & parser query/body
+│   │   ├── chaos.service.ts     # Business logic utama (panggil Consul/Proxmox API)
+│   │   ├── chaos.schema.ts      # Validasi payload request (Zod / TypeBox)
+│   │   └── chaos.routes.ts      # Definisi endpoint API modul Chaos
+│   │
+│   ├── telemetry/           # Domain Metrics, RPS, & Event Logs
+│   │   ├── telemetry.controller.ts
+│   │   ├── telemetry.service.ts
+│   │   └── telemetry.routes.ts
+│   │
+│   ├── topology/            # Domain Status Node & Topologi Kluster
+│   │   ├── topology.service.ts
+│   │   └── topology.routes.ts
+│   │
+│   └── auth/                # Domain Autentikasi Admin & JWT
+│       ├── auth.service.ts
+│       └── auth.routes.ts
+│
+├── shared/                  # Kode yang Dipakai Lintas Modul
+│   ├── middlewares/         # Middleware global (Bearer token, Logger, CORS)
+│   ├── clients/             # Third-party SDK client (Consul, Proxmox, Alloy)
+│   └── utils/               # Helper fungsi umum (formatting, custom error)
+│
+├── app.ts                   # Inisialisasi framework HTTP & pendaftaran modul
+└── index.ts                 # Entry point Bun.serve (runtime starter)
+
+
+Keunggulan Utama Menerapkan pada Bun
+    Co-location (Akses Cepat): Saat Anda ingin menambah atau memperbaiki fitur Chaos Engine, Anda hanya bekerja di dalam folder src/modules/chaos/. Anda tidak perlu membuka 4 folder berbeda yang tersebar di seluruh direktori.
+    Kemudahan Scaling & Refactoring: Jika di masa depan salah satu modul (misalnya telemetry) membutuhkan beban kerja yang sangat tinggi dan ingin dipisah menjadi microservice tersendiri, Anda tinggal memindahkan folder src/modules/telemetry/ ke project terpisah dengan refactoring minimal.
+    Pemanfaatan Performa Bun: Modul terpisah memudahkan eksekusi modul secara terisolasi saat membuat unit test menggunakan fitur bawaan Bun Test Runner (bun test).
+````
+
+## File: docs/task.sct.md
+````markdown
+<fitur>
+Network partition
+Disk IO Stress
+Disk Space Exhaustion
+DNS Resulutions Failure
+
+
+
+
+
+
+GET /api/v1/chaos/status/:execution_id
+POST /api/v1/chaos/inject
+
+
+metrics
+health
+
+chaosd
+
+Restful API
+Elysia.js dan swagger
+
+echo "=== PostgreSQL ===" && (postgres -V 2>/dev/null || psql -V) \
+&& echo -e "\n=== Grafana Alloy ===" && alloy --version \
+&& echo -e "\n=== Patroni ===" && patroni --version \
+&& echo -e "\n=== Consul Agent ===" && consul --version
+````
+
+## File: docs/tmp.excalidraw
+````
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://marketplace.visualstudio.com/items?itemName=pomdtr.excalidraw-editor",
+  "elements": [],
+  "appState": {
+    "gridSize": 20,
+    "gridStep": 5,
+    "gridModeEnabled": false,
+    "viewBackgroundColor": "#ffffff"
+  },
+  "files": {}
+}
+````
+
+## File: src/db/index.ts
+````typescript
+import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import * as schema from './schema';
+// PgBouncer transaction pooling cannot retain prepared statements.
+const client = postgres(process.env.DATABASE_URL ?? '', {
+	prepare: false,
+	max: 10,
+	idle_timeout: 20,
+	connect_timeout: 5
+});
+export const db = drizzle(client, { schema });
+````
 
 ## File: src/modules/chaos/chaos.service.test.ts
 ````typescript
@@ -184,6 +500,196 @@ describe('ChaosService network-partition delegation', () => {
 });
 ````
 
+## File: src/modules/telemetry/telemetry.routes.ts
+````typescript
+// src/modules/telemetry/telemetry.routes.ts
+import { Elysia, t } from 'elysia';
+import { telemetryService } from './telemetry.service';
+import { chaosService } from '../chaos/chaos.service';
+const LogLevelSchema = t.Union([
+	t.Literal('info'),
+	t.Literal('warn'),
+	t.Literal('error'),
+	t.Literal('success')
+]);
+export const telemetryRoutes = new Elysia({ prefix: '/api/v1/telemetry' })
+	.get('/metrics', async () => {
+		const metrics = await telemetryService.getMetrics();
+		return {
+			success: true,
+			data: metrics
+		};
+	})
+	.get('/health', () => telemetryService.getHealth())
+	.get(
+		'/logs',
+		({ query }) => {
+			const limit = query.limit ? parseInt(query.limit, 10) : 100;
+			const level = query.level;
+			const logs = chaosService.getLogs(limit, level);
+			return {
+				success: true,
+				data: logs
+			};
+		},
+		{
+			query: t.Object({
+				limit: t.Optional(t.String()),
+				level: t.Optional(LogLevelSchema)
+			})
+		}
+	)
+	.post(
+		'/logs',
+		({ body }) => {
+			const { text, level } = body;
+			const entry = chaosService.addLog(text, level ?? 'info');
+			return {
+				success: true,
+				data: entry
+			};
+		},
+		{
+			body: t.Object({
+				text: t.String(),
+				level: t.Optional(LogLevelSchema)
+			})
+		}
+	);
+````
+
+## File: src/modules/topology/topology.routes.ts
+````typescript
+// src/modules/topology/topology.routes.ts
+import { Elysia } from 'elysia';
+import { chaosService } from '../chaos/chaos.service';
+export const topologyRoutes = new Elysia({ prefix: '/api/v1/topology' })
+	.get('/nodes', () => {
+		const nodes = chaosService.getTopology();
+		return {
+			success: true,
+			data: nodes
+		};
+	});
+````
+
+## File: src/modules/stream.ts
+````typescript
+// src/modules/stream.ts
+import { Elysia } from 'elysia';
+import { telemetryService } from './telemetry/telemetry.service';
+import { chaosService } from './chaos/chaos.service';
+export const streamModule = new Elysia().get('/api/v1/stream/metrics', () => {
+	let timer: ReturnType<typeof setInterval> | null = null;
+	const stream = new ReadableStream({
+		async start(controller) {
+			const send = async () => {
+				try {
+					const metrics = await telemetryService.getMetrics();
+					const active = chaosService.getActiveExecution();
+					const topology = chaosService.getTopology();
+					const recentLogs = chaosService.getLogs(20);
+					const payload = JSON.stringify({
+						metrics,
+						activeExecution: active,
+						topology,
+						recentLogs,
+						cpu_usage: Math.round(metrics.rps / 20),
+						memory_usage: Math.round(metrics.p99Latency / 10),
+						status: metrics.systemHealth,
+						uptime: '99.98%'
+					});
+					controller.enqueue(new TextEncoder().encode(`data: ${payload}\n\n`));
+				} catch {
+					if (timer) clearInterval(timer);
+				}
+			};
+			await send();
+			timer = setInterval(send, 1000);
+		},
+		cancel() {
+			if (timer) clearInterval(timer);
+		}
+	});
+	return new Response(stream, {
+		headers: {
+			'Content-Type': 'text/event-stream; charset=utf-8',
+			'Cache-Control': 'no-cache, no-transform',
+			Connection: 'keep-alive'
+		}
+	});
+});
+````
+
+## File: src/app.ts
+````typescript
+import { Elysia } from 'elysia';
+import { cors } from '@elysiajs/cors';
+import { swagger } from '@elysiajs/swagger';
+import { streamModule } from './modules/stream';
+import { chaosRoutes } from './modules/chaos/chaos.routes';
+import { telemetryRoutes } from './modules/telemetry/telemetry.routes';
+import { topologyRoutes } from './modules/topology/topology.routes';
+import { notesRoutes } from './modules/notes/notes.routes';
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173,https://mivein.site')
+	.split(',')
+	.map((o) => o.trim());
+export const app = new Elysia()
+	.use(
+		cors({
+			origin: allowedOrigins,
+			methods: ['GET', 'POST', 'OPTIONS']
+		})
+	)
+	.get('/', () => ({
+		service: 'mivein-be-bun-app',
+		status: 'ok',
+		docs: '/swagger'
+	}))
+	.use(
+		swagger({
+			path: '/swagger',
+			documentation: {
+				info: {
+					title: 'Mivein Backend & Chaos Matrix API',
+					version: '1.0.0',
+					description: 'Elysia & Bun service powering telemetry, chaos injection testbed, and cluster topology'
+				}
+			}
+		})
+	)
+	.use(streamModule)
+	.use(chaosRoutes)
+	.use(telemetryRoutes)
+	.use(topologyRoutes)
+	.use(notesRoutes);
+````
+
+## File: src/index.ts
+````typescript
+// src/index.ts
+import { app } from './app';
+const port = Number(process.env.PORT) || 3000;
+app.listen({
+	port,
+	hostname: '0.0.0.0'
+});
+console.log(`Elysia metrics bridge running at http://${app.server?.hostname}:${app.server?.port}`);
+````
+
+## File: .dockerignore
+````
+.git
+.github
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+*.log
+````
+
 ## File: CLAUDE.md
 ````markdown
 # Agent instructions
@@ -199,276 +705,45 @@ INFRA_DISPATCH_TOKEN="github_pat_xxxxxxxxxxxxxxxxx_xxxxxxxxxxxxxxxxxxxxxxx"
 AUTOMATION_TOKEN=replace-with-automation-bearer-token
 ````
 
+## File: tsconfig.json
+````json
+{
+  "compilerOptions": {
+    // Environment setup & latest features
+    "lib": ["ESNext"],
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleDetection": "force",
+    "jsx": "react-jsx",
+    "allowJs": true,
+    "types": ["bun"],
+
+    // Bundler mode
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+
+    // Best practices
+    "strict": true,
+    "skipLibCheck": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+
+    // Some stricter flags (disabled by default)
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noPropertyAccessFromIndexSignature": false
+  }
+}
+````
+
 ## File: variable.env.example
 ````
 PROXMOX_NODE_NAME="pve"
 PROXMOX_INSECURE="true"
 AUTOMATION_URL=http://automation-runner-1.node.consul:8000
-````
-
-## File: .github/workflows/container.yml
-````yaml
-name: CI and Publish Container
-on:
-  pull_request:
-  push:
-    branches:
-      - '**'
-    tags:
-      - 'v*'
-permissions:
-  contents: read
-jobs:
-  validate:
-    name: Validate application
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12.16.1
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Type-check
-        run: pnpm type-check
-      - name: Build application
-        run: pnpm build
-  container:
-    name: Build and publish image
-    needs: validate
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Detect changed paths
-        id: filter
-        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-        uses: dorny/paths-filter@v3
-        with:
-          filters: |
-            database:
-              - 'src/db/**'
-              - 'drizzle/**'
-            backend:
-              - 'src/**'
-              - '!src/db/**'
-              - 'package.json'
-              - 'Dockerfile'
-      - name: Install Podman
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes podman
-      - name: Extract image metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=tag
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
-      - name: Build and publish container image
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-          PUBLISH_IMAGE: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-        run: |
-          image="$(printf '%s\n' "$IMAGE_TAGS" | sed -n '1p')"
-          if [ -z "$image" ]; then
-            image="ghcr.io/${GITHUB_REPOSITORY,,}:ci"
-          fi
-          sudo podman build --tag "$image" .
-          if [ "$PUBLISH_IMAGE" != "true" ]; then
-            exit 0
-          fi
-          printf '%s' "$GITHUB_TOKEN" | sudo podman login ghcr.io \
-            --username "$GITHUB_ACTOR" \
-            --password-stdin
-          while IFS= read -r tag; do
-            [ -z "$tag" ] || sudo podman tag "$image" "$tag"
-          done <<< "$IMAGE_TAGS"
-          while IFS= read -r tag; do
-            [ -z "$tag" ] || sudo podman push "$tag"
-          done <<< "$IMAGE_TAGS"
-      - name: Dispatch deployment to mivein
-        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-        env:
-          INFRA_DISPATCH_TOKEN: ${{ secrets.INFRA_DISPATCH_TOKEN }}
-          DB_CHANGED: ${{ steps.filter.outputs.database || 'false' }}
-          APP_CHANGED: ${{ steps.filter.outputs.backend || 'false' }}
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            DEPLOY_TAG="${GITHUB_REF_NAME}"
-          else
-            DEPLOY_TAG="sha-${GITHUB_SHA::7}"
-          fi
-          curl --fail-with-body -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${INFRA_DISPATCH_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/galihmive-mivein/mivein/dispatches" \
-            -d "$(jq -n \
-              --arg image_tag "$DEPLOY_TAG" \
-              --arg db_changed "$DB_CHANGED" \
-              --arg app_changed "$APP_CHANGED" \
-              '{event_type: "deploy-bun-backend", client_payload: {image_tag: $image_tag, db_changed: $db_changed, app_changed: $app_changed}}')"
-````
-
-## File: docs/bun-task.sct.md
-````markdown
-Berdasarkan arsitektur dashboard **Chaos Matrix** dan portal **Mivein**, service backend (Bun) perlu menyediakan API yang terbagi ke dalam beberapa kategori data utama:
-
----
-
-### 1. Data Telemetry & System Metrics (Observability)
-
-Sesuai dengan header dashboard yang menampilkan status realtime, backend menyediakan endpoint telemetry:
-
-* **Metrics Ingestion & Query**:
-* `GET /api/v1/telemetry/metrics`: Mengembalikan data realtime untuk **RPS** (Requests Per Second), **Error Rate (%)**, dan **Latency p99 (ms)**.
-* `GET /api/v1/telemetry/health`: Mengembalikan status kesehatan agregat sistem (`HEALTHY`, `DEGRADED`, atau `CRITICAL`).
-
-
-* **System & Event Logs**:
-* `GET /api/v1/telemetry/logs`: Mengambil daftar riwayat log aktivitas dan skenario chaos (dengan filter query berdasarkan level: `info`, `warn`, `error`, `success`).
-* `POST /api/v1/telemetry/logs`: Menerima dorongan event log baru dari agent/collector (seperti Alloy atau VictoriaLogs).
-
-
-
----
-
-### 2. Data Skenario Chaos & Orchestration
-
-Untuk menjalankan dan mengontrol fault injection pada Chaos Matrix:
-
-* **Katalog Skenario & Server**:
-* `GET /api/v1/chaos/scenarios`: Mengembalikan daftar tipe gangguan (*chaos types*) beserta tingkat risiko (*low, medium, high*), deskripsi, dan peruntukan layer (*proxmox* / *nomad*).
-* `GET /api/v1/chaos/targets`: Mengembalikan daftar server/container yang kompatibel dan statusnya.
-
-
-* **Kontrol Eksekusi Chaos**:
-* `POST /api/v1/chaos/inject`: Memicu stimulasi atau pemutusan akses (seperti *network partition*, *OOM*, *CPU stress*, *latency injection*).
-* `POST /api/v1/chaos/abort`: Membatalkan pengujian chaos yang sedang berjalan dan melakukan *rollback* ke keadaan baseline.
-* `GET /api/v1/chaos/status/:execution_id`: Tracking progress persentase durasi, remaining time, dan langkah-langkah *recovery sequence*.
-
-
-
----
-
-### 3. Data Topologi & Cluster State
-
-Data yang merefleksikan status fisik/virtual dari node infrastructure:
-
-* **Nodes Status & Load**:
-* `GET /api/v1/topology/nodes`: Mengembalikan daftar node (Cloudflared, HAProxy, Backend Bun, PgBouncer, DB Primary/Replica, Consul, Observer) beserta statusnya (`online`, `degraded`, `offline`, `spawning`) dan beban kerja saat ini (misal: `42%`, `FAULT`, `QUORUM`).
-
-
-
----
-
-### 4. Data Operasional Aplikasi & Portfolio Admin
-
-Sebagai backend untuk portal portfolio utama (`mivein.site`):
-
-* **Proyek & Content Management**:
-* `GET /api/v1/projects`: Mengambil list karya/proyek sysadmin, DevOps, dan hardware/IoT.
-* `GET /api/v1/stats`: Data statistik portofolio, jam terbang, atau jumlah pengujian chaos yang telah diselesaikan.
-
-
-* **Authentication & Admin Control**:
-* `POST /api/v1/auth/login` & `POST /api/v1/auth/refresh`: Autentikasi JWT untuk akses dashboard admin (`admin.mivein.site`).
-
-
-
----
-
-Apakah Anda ingin membuat draf **OpenAPI / Swagger Specification (YAML)** untuk endpoint-endpoint di atas agar bisa langsung diimplementasikan pada Bun?
-````
-
-## File: docs/container-image.md
-````markdown
-# CI container image
-
-The GitHub Actions workflow in `.github/workflows/container.yml` type-checks and
-builds the application, and uses Podman to build the container image for pull
-requests and branch pushes without publishing it.
-
-Pushes to `main` publish `ghcr.io/galihmive-mivein/mivein-be-bun-app` with
-`main`, `latest`, and commit-SHA tags. Pushing a `v*` tag publishes matching
-version and commit-SHA tags. The workflow uses `GITHUB_TOKEN`; no registry
-secret is required.
-
-Pull and run the published image with Podman:
-
-```sh
-podman pull ghcr.io/galihmive-mivein/mivein-be-bun-app:latest
-podman run --rm -p 3000:3000 ghcr.io/galihmive-mivein/mivein-be-bun-app:latest
-```
-
-Set the package visibility in GitHub Packages if it should be publicly
-pullable; newly published packages may otherwise be private.
-````
-
-## File: docs/folder-structure.sct.md
-````markdown
-src/
-├── config/                  # Konfigurasi aplikasi & environment variables
-│   └── env.ts               # Validasi Bun.env (port, db URL, secret keys)
-│
-├── db/                      # Koneksi & Skema Database Global
-│   ├── index.ts             # Client Drizzle ORM / PgBouncer connection
-│   └── schema/              # Definisi tabel PostgreSQL (Drizzle schema)
-│       ├── chaos.ts
-│       ├── telemetry.ts
-│       └── index.ts
-│
-├── modules/                 # Modul Bisnis Utama (Feature-First)
-│   ├── chaos/               # Domain Chaos Matrix & Fault Injection
-│   │   ├── chaos.controller.ts  # Menangani HTTP Req/Res & parser query/body
-│   │   ├── chaos.service.ts     # Business logic utama (panggil Consul/Proxmox API)
-│   │   ├── chaos.schema.ts      # Validasi payload request (Zod / TypeBox)
-│   │   └── chaos.routes.ts      # Definisi endpoint API modul Chaos
-│   │
-│   ├── telemetry/           # Domain Metrics, RPS, & Event Logs
-│   │   ├── telemetry.controller.ts
-│   │   ├── telemetry.service.ts
-│   │   └── telemetry.routes.ts
-│   │
-│   ├── topology/            # Domain Status Node & Topologi Kluster
-│   │   ├── topology.service.ts
-│   │   └── topology.routes.ts
-│   │
-│   └── auth/                # Domain Autentikasi Admin & JWT
-│       ├── auth.service.ts
-│       └── auth.routes.ts
-│
-├── shared/                  # Kode yang Dipakai Lintas Modul
-│   ├── middlewares/         # Middleware global (Bearer token, Logger, CORS)
-│   ├── clients/             # Third-party SDK client (Consul, Proxmox, Alloy)
-│   └── utils/               # Helper fungsi umum (formatting, custom error)
-│
-├── app.ts                   # Inisialisasi framework HTTP & pendaftaran modul
-└── index.ts                 # Entry point Bun.serve (runtime starter)
-
-
-Keunggulan Utama Menerapkan pada Bun
-    Co-location (Akses Cepat): Saat Anda ingin menambah atau memperbaiki fitur Chaos Engine, Anda hanya bekerja di dalam folder src/modules/chaos/. Anda tidak perlu membuka 4 folder berbeda yang tersebar di seluruh direktori.
-    Kemudahan Scaling & Refactoring: Jika di masa depan salah satu modul (misalnya telemetry) membutuhkan beban kerja yang sangat tinggi dan ingin dipisah menjadi microservice tersendiri, Anda tinggal memindahkan folder src/modules/telemetry/ ke project terpisah dengan refactoring minimal.
-    Pemanfaatan Performa Bun: Modul terpisah memudahkan eksekusi modul secara terisolasi saat membuat unit test menggunakan fitur bawaan Bun Test Runner (bun test).
 ````
 
 ## File: docs/read-first.md
@@ -487,6 +762,8 @@ Changes to environment variables, health endpoints, or container ports must stay
 | `NODE_ENV` | `development` | Runtime environment flag (`production` in Nomad). |
 | `ALLOWED_ORIGINS` | `*` / frontend URL | Comma-separated CORS origins for `mivein-fe-svelte-app`. |
 | `VM_URL` | `http://...` | VictoriaMetrics endpoint on Observer LXC (`VMID 604`) used by `telemetry`. |
+| `AUTOMATION_URL` | `http://...` | Automation controller HTTP API endpoint used by the `chaos` module. |
+| `AUTOMATION_TOKEN` | *(secret)* | Bearer token (`Authorization: Bearer`) sent to `AUTOMATION_URL` to authorize chaos/automation requests. |
 
 ## CI/CD & Container Image
 - Container images are built via `Dockerfile` (Bun runtime) and published to `ghcr.io/galihmive-mivein/mivein-be-bun-app`.
@@ -496,59 +773,6 @@ Changes to environment variables, health endpoints, or container ports must stay
 When PostgreSQL/Drizzle is initialized in `src/db/`:
 - Application traffic will route through **PgBouncer** (`pool_mode = transaction`, port `6432`) with prepared statements disabled (`prepare: false`).
 - Schema migrations (`bunx drizzle-kit migrate`) must target the active primary via Consul DNS (`master.postgres-cluster.service.consul:5432`), never a static VM IP.
-````
-
-## File: docs/task.sct.md
-````markdown
-<fitur>
-Network partition
-Disk IO Stress
-Disk Space Exhaustion
-DNS Resulutions Failure
-
-
-
-
-
-
-GET /api/v1/chaos/status/:execution_id
-POST /api/v1/chaos/inject
-
-
-metrics
-health
-
-chaosd
-
-Restful API
-Elysia.js dan swagger
-
-echo "=== PostgreSQL ===" && (postgres -V 2>/dev/null || psql -V) \
-&& echo -e "\n=== Grafana Alloy ===" && alloy --version \
-&& echo -e "\n=== Patroni ===" && patroni --version \
-&& echo -e "\n=== Consul Agent ===" && consul --version
-````
-
-## File: docs/tmp.excalidraw
-````
-{
-  "type": "excalidraw",
-  "version": 2,
-  "source": "https://marketplace.visualstudio.com/items?itemName=pomdtr.excalidraw-editor",
-  "elements": [],
-  "appState": {
-    "gridSize": 20,
-    "gridStep": 5,
-    "gridModeEnabled": false,
-    "viewBackgroundColor": "#ffffff"
-  },
-  "files": {}
-}
-````
-
-## File: src/db/index.ts
-````typescript
-// src/db/index.ts
 ````
 
 ## File: src/modules/chaos/chaos.routes.ts
@@ -1149,64 +1373,6 @@ class ChaosService {
 export const chaosService = new ChaosService();
 ````
 
-## File: src/modules/telemetry/telemetry.routes.ts
-````typescript
-// src/modules/telemetry/telemetry.routes.ts
-import { Elysia, t } from 'elysia';
-import { telemetryService } from './telemetry.service';
-import { chaosService } from '../chaos/chaos.service';
-const LogLevelSchema = t.Union([
-	t.Literal('info'),
-	t.Literal('warn'),
-	t.Literal('error'),
-	t.Literal('success')
-]);
-export const telemetryRoutes = new Elysia({ prefix: '/api/v1/telemetry' })
-	.get('/metrics', async () => {
-		const metrics = await telemetryService.getMetrics();
-		return {
-			success: true,
-			data: metrics
-		};
-	})
-	.get('/health', () => telemetryService.getHealth())
-	.get(
-		'/logs',
-		({ query }) => {
-			const limit = query.limit ? parseInt(query.limit, 10) : 100;
-			const level = query.level;
-			const logs = chaosService.getLogs(limit, level);
-			return {
-				success: true,
-				data: logs
-			};
-		},
-		{
-			query: t.Object({
-				limit: t.Optional(t.String()),
-				level: t.Optional(LogLevelSchema)
-			})
-		}
-	)
-	.post(
-		'/logs',
-		({ body }) => {
-			const { text, level } = body;
-			const entry = chaosService.addLog(text, level ?? 'info');
-			return {
-				success: true,
-				data: entry
-			};
-		},
-		{
-			body: t.Object({
-				text: t.String(),
-				level: t.Optional(LogLevelSchema)
-			})
-		}
-	);
-````
-
 ## File: src/modules/telemetry/telemetry.service.ts
 ````typescript
 // src/modules/telemetry/telemetry.service.ts
@@ -1351,136 +1517,6 @@ export class TelemetryService {
 export const telemetryService = new TelemetryService();
 ````
 
-## File: src/modules/topology/topology.routes.ts
-````typescript
-// src/modules/topology/topology.routes.ts
-import { Elysia } from 'elysia';
-import { chaosService } from '../chaos/chaos.service';
-export const topologyRoutes = new Elysia({ prefix: '/api/v1/topology' })
-	.get('/nodes', () => {
-		const nodes = chaosService.getTopology();
-		return {
-			success: true,
-			data: nodes
-		};
-	});
-````
-
-## File: src/modules/stream.ts
-````typescript
-// src/modules/stream.ts
-import { Elysia } from 'elysia';
-import { telemetryService } from './telemetry/telemetry.service';
-import { chaosService } from './chaos/chaos.service';
-export const streamModule = new Elysia().get('/api/v1/stream/metrics', () => {
-	let timer: ReturnType<typeof setInterval> | null = null;
-	const stream = new ReadableStream({
-		async start(controller) {
-			const send = async () => {
-				try {
-					const metrics = await telemetryService.getMetrics();
-					const active = chaosService.getActiveExecution();
-					const topology = chaosService.getTopology();
-					const recentLogs = chaosService.getLogs(20);
-					const payload = JSON.stringify({
-						metrics,
-						activeExecution: active,
-						topology,
-						recentLogs,
-						cpu_usage: Math.round(metrics.rps / 20),
-						memory_usage: Math.round(metrics.p99Latency / 10),
-						status: metrics.systemHealth,
-						uptime: '99.98%'
-					});
-					controller.enqueue(new TextEncoder().encode(`data: ${payload}\n\n`));
-				} catch {
-					if (timer) clearInterval(timer);
-				}
-			};
-			await send();
-			timer = setInterval(send, 1000);
-		},
-		cancel() {
-			if (timer) clearInterval(timer);
-		}
-	});
-	return new Response(stream, {
-		headers: {
-			'Content-Type': 'text/event-stream; charset=utf-8',
-			'Cache-Control': 'no-cache, no-transform',
-			Connection: 'keep-alive'
-		}
-	});
-});
-````
-
-## File: src/app.ts
-````typescript
-import { Elysia } from 'elysia';
-import { cors } from '@elysiajs/cors';
-import { swagger } from '@elysiajs/swagger';
-import { streamModule } from './modules/stream';
-import { chaosRoutes } from './modules/chaos/chaos.routes';
-import { telemetryRoutes } from './modules/telemetry/telemetry.routes';
-import { topologyRoutes } from './modules/topology/topology.routes';
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173,https://mivein.site')
-	.split(',')
-	.map((o) => o.trim());
-export const app = new Elysia()
-	.use(
-		cors({
-			origin: allowedOrigins,
-			methods: ['GET', 'POST', 'OPTIONS']
-		})
-	)
-	.get('/', () => ({
-		service: 'mivein-be-bun-app',
-		status: 'ok',
-		docs: '/swagger'
-	}))
-	.use(
-		swagger({
-			path: '/swagger',
-			documentation: {
-				info: {
-					title: 'Mivein Backend & Chaos Matrix API',
-					version: '1.0.0',
-					description: 'Elysia & Bun service powering telemetry, chaos injection testbed, and cluster topology'
-				}
-			}
-		})
-	)
-	.use(streamModule)
-	.use(chaosRoutes)
-	.use(telemetryRoutes)
-	.use(topologyRoutes);
-````
-
-## File: src/index.ts
-````typescript
-// src/index.ts
-import { app } from './app';
-const port = Number(process.env.PORT) || 3000;
-app.listen({
-	port,
-	hostname: '0.0.0.0'
-});
-console.log(`Elysia metrics bridge running at http://${app.server?.hostname}:${app.server?.port}`);
-````
-
-## File: .dockerignore
-````
-.git
-.github
-.env
-.env.*
-!.env.example
-node_modules
-dist
-coverage
-*.log
-````
-
 ## File: AGENTS.md
 ````markdown
 # AGENTS.md - Backend Project Guidelines (`mivein-be-bun-app`)
@@ -1543,6 +1579,18 @@ bun x tsc --noEmit
 - When creating or editing shell scripts, `.env` files, or templates from Windows, ensure line endings are **LF** (`\n`), never CRLF (`\r\n`).
 ````
 
+## File: cheatsheet.md
+````markdown
+## Some personal command, cause editing in Windows and execute in WSL.
+sed -i 's/\r$//' secret.env
+sed -i 's/\r$//' variable.env
+set -a && source .env && set +a
+
+## Secret and Variable command for push to github.
+gh secret set -f secret.env --env production
+gh variable set -f variable.env --env production
+````
+
 ## File: Dockerfile
 ````dockerfile
 FROM node:22-alpine AS dependencies
@@ -1574,12 +1622,62 @@ COPY --from=dependencies --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/dist ./dist
 COPY --chown=bun:bun package.json ./
 COPY --chown=bun:bun drizzle ./drizzle
+COPY --chown=bun:bun drizzle.config.ts ./
+COPY --chown=bun:bun src/db ./src/db
 
 USER bun
 
 EXPOSE 3000
 
 CMD ["bun", "run", "dist/index.js"]
+````
+
+## File: index.ts
+````typescript
+import { Elysia } from 'elysia'
+import { swagger } from '@elysiajs/swagger'
+const app = new Elysia()
+  .use(swagger({
+    path: '/swagger'
+  }))
+  .get('/', () => 'Hello Elysia')
+  .listen(3000)
+console.log(
+  `🦊 Elysia is running at ${app.server?.hostname}:${app.server?.port}`
+)
+````
+
+## File: package.json
+````json
+{
+  "name": "mivein-be-bun-app",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun run src/index.ts",
+    "build": "bun build src/index.ts --outdir dist --target bun",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "typecheck": "bun x tsc --noEmit",
+    "type-check": "bun x tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@elysiajs/cors": "^1.4.2",
+    "@elysiajs/swagger": "^1.3.1",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "elysia": "^1.4.30",
+    "postgres": "^4.3.0"
+  }
+}
 ````
 
 ## File: README.md
@@ -1678,38 +1776,135 @@ repomix
 }
 ````
 
-## File: tsconfig.json
-````json
-{
-  "compilerOptions": {
-    // Environment setup & latest features
-    "lib": ["ESNext"],
-    "target": "ESNext",
-    "module": "Preserve",
-    "moduleDetection": "force",
-    "jsx": "react-jsx",
-    "allowJs": true,
-    "types": ["bun"],
-
-    // Bundler mode
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true,
-    "noEmit": true,
-
-    // Best practices
-    "strict": true,
-    "skipLibCheck": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUncheckedIndexedAccess": true,
-    "noImplicitOverride": true,
-
-    // Some stricter flags (disabled by default)
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "noPropertyAccessFromIndexSignature": false
-  }
-}
+## File: .github/workflows/container.yml
+````yaml
+name: CI and Publish Container
+on:
+  pull_request:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: Validate application
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.16.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Type-check
+        run: pnpm type-check
+      - name: Build application
+        run: pnpm build
+  container:
+    name: Build and publish image
+    needs: validate
+    runs-on: ubuntu-latest
+    outputs:
+      database_changed: ${{ steps.filter.outputs.database }}
+      app_changed: ${{ steps.filter.outputs.backend }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Detect changed paths
+        id: filter
+        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            database:
+              - 'src/db/**'
+              - 'drizzle/**'
+            backend:
+              - 'src/**'
+              - '!src/db/**'
+              - 'package.json'
+              - 'Dockerfile'
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes podman
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Build and publish container image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          PUBLISH_IMAGE: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          image="$(printf '%s\n' "$IMAGE_TAGS" | sed -n '1p')"
+          if [ -z "$image" ]; then
+            image="ghcr.io/${GITHUB_REPOSITORY,,}:ci"
+          fi
+          sudo podman build --tag "$image" .
+          if [ "$PUBLISH_IMAGE" != "true" ]; then
+            exit 0
+          fi
+          printf '%s' "$GITHUB_TOKEN" | sudo podman login ghcr.io \
+            --username "$GITHUB_ACTOR" \
+            --password-stdin
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || sudo podman tag "$image" "$tag"
+          done <<< "$IMAGE_TAGS"
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || sudo podman push "$tag"
+          done <<< "$IMAGE_TAGS"
+  dispatch-deployment:
+    name: Dispatch deployment to mivein
+    needs: container
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Dispatch deployment to mivein
+        env:
+          INFRA_DISPATCH_TOKEN: ${{ secrets.INFRA_DISPATCH_TOKEN }}
+          DB_CHANGED: ${{ needs.container.outputs.database_changed || 'false' }}
+          APP_CHANGED: ${{ needs.container.outputs.app_changed || 'false' }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            DEPLOY_TAG="${GITHUB_REF_NAME}"
+          else
+            DEPLOY_TAG="sha-${GITHUB_SHA::7}"
+          fi
+          curl --fail-with-body -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${INFRA_DISPATCH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/galihmive-mivein/mivein/dispatches" \
+            -d "$(jq -n \
+              --arg image_tag "$DEPLOY_TAG" \
+              --arg db_changed "$DB_CHANGED" \
+              --arg app_changed "$APP_CHANGED" \
+              '{event_type: "deploy-bun-backend", client_payload: {image_tag: $image_tag, db_changed: $db_changed, app_changed: $app_changed}}')"
 ````
 
 ## File: .gitignore
@@ -1757,47 +1952,4 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 tmp
 
 mivein-be.md
-````
-
-## File: index.ts
-````typescript
-import { Elysia } from 'elysia'
-import { swagger } from '@elysiajs/swagger'
-const app = new Elysia()
-  .use(swagger({
-    path: '/swagger'
-  }))
-  .get('/', () => 'Hello Elysia')
-  .listen(3000)
-console.log(
-  `🦊 Elysia is running at ${app.server?.hostname}:${app.server?.port}`
-)
-````
-
-## File: package.json
-````json
-{
-  "name": "mivein-be-bun-app",
-  "module": "src/index.ts",
-  "type": "module",
-  "private": true,
-  "scripts": {
-    "dev": "bun --watch src/index.ts",
-    "start": "bun run src/index.ts",
-    "build": "bun build src/index.ts --outdir dist --target bun",
-    "typecheck": "bun x tsc --noEmit",
-    "type-check": "bun x tsc --noEmit"
-  },
-  "devDependencies": {
-    "@types/bun": "1.4.4"
-  },
-  "peerDependencies": {
-    "typescript": "^7"
-  },
-  "dependencies": {
-    "@elysiajs/cors": "^1.4.2",
-    "@elysiajs/swagger": "^1.3.1",
-    "elysia": "^1.4.30"
-  }
-}
 ````

@@ -27,6 +27,8 @@ COPY --from=dependencies --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/dist ./dist
 COPY --chown=bun:bun package.json ./
 COPY --chown=bun:bun drizzle ./drizzle
+COPY --chown=bun:bun drizzle.config.ts ./
+COPY --chown=bun:bun src/db ./src/db
 
 USER bun
 
