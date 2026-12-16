@@ -35,13 +35,13 @@ jobs:
           bun-version: 1.4.4
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: Type-check
-        run: pnpm type-check
+        run: bun run typecheck
 
       - name: Build application
-        run: pnpm build
+        run: bun run build
 
   container:
     name: Build and publish image

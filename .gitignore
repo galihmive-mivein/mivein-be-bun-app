@@ -10,6 +10,11 @@ dist
 coverage
 *.lcov
 
+mivein.md
+mivein-be.md
+mivein-fe.md
+repomix*.md
+
 # logs
 logs
 _.log
@@ -39,5 +44,3 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # AGENTS.md
 
 tmp
-
-mivein-be.md

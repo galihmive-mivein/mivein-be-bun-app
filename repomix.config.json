@@ -27,6 +27,9 @@
       "**/drizzle/**",
       "**/bun.lock",
       "**/bun.lockb",
+      "**/*.tsbuildinfo",
+      "**/*.log",
+      "tmp/**",
       "mivein-be.md",
       "mivein.md",
       "docs.md",
@@ -37,11 +40,7 @@
       "**/.DS_Store",
       "**/Thumbs.db",
       "**/*.bak",
-      "**/*.bac",
-      "mivein-be.md",
-      "mivein.md",
-      "docs.md",
-      "repomix*.md"
+      "**/*.bac"
     ]
   },
   "security": {
