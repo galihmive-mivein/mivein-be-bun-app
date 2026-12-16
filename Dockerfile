@@ -1,17 +1,15 @@
-FROM node:22-alpine AS dependencies
+FROM oven/bun:1.4.4-alpine AS deps
 
 WORKDIR /app
 
-RUN npm install --global pnpm@12.16.1
-
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --prod --frozen-lockfile
+COPY package.json bun.lock* ./
+RUN bun install --production
 
 FROM oven/bun:1.4.4-alpine AS build
 
 WORKDIR /app
 
-COPY --from=dependencies /app/node_modules ./node_modules
+COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
 RUN bun run build
@@ -23,7 +21,7 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000
 
-COPY --from=dependencies --chown=bun:bun /app/node_modules ./node_modules
+COPY --from=deps --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/dist ./dist
 COPY --chown=bun:bun package.json ./
 COPY --chown=bun:bun drizzle ./drizzle
