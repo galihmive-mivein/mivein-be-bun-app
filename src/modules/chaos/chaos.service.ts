@@ -84,6 +84,15 @@ interface AutomationInjectResponse {
 	expires_at: string;
 }
 
+export const CONTAINER_KILL_TARGETS = [
+	'cloudflared',
+	'haproxy',
+	'pgbouncer',
+	'backend-bun'
+] as const;
+
+export const NETWORK_PARTITION_TARGETS = ['db-primary', 'db-replica'] as const;
+
 export const SERVERS: ServerOption[] = [
 	{
 		id: 'db-primary',
@@ -387,7 +396,19 @@ class ChaosService {
 		let resolvedHost: string | undefined;
 		let resolvedIp: string | undefined;
 
-		if (chaosId === 'network-partition' && ['db-primary', 'db-replica'].includes(targetId)) {
+		if (chaosId === 'network-partition') {
+			if (!(NETWORK_PARTITION_TARGETS as readonly string[]).includes(targetId)) {
+				throw new ChaosHttpError(422, `Target '${targetId}' is not allowed for network-partition`);
+			}
+		}
+
+		if (chaosId === 'container-kill') {
+			if (!(CONTAINER_KILL_TARGETS as readonly string[]).includes(targetId)) {
+				throw new ChaosHttpError(422, `Target '${targetId}' is not allowed for container-kill`);
+			}
+		}
+
+		if (chaosId === 'network-partition' || chaosId === 'container-kill') {
 			const { url, token } = this.getAutomationConfig();
 			let res: Response;
 			try {
@@ -399,7 +420,7 @@ class ChaosService {
 					},
 					body: JSON.stringify({
 						execution_id: executionId,
-						chaos_type: 'network-partition',
+						chaos_type: chaosId,
 						target_id: targetId,
 						duration_sec: durationSec
 					}),
@@ -421,10 +442,17 @@ class ChaosService {
 			attackUid = data.attack_uid;
 			resolvedHost = data.resolved_host;
 			resolvedIp = data.resolved_ip;
-			this.addLog(
-				`>>> [AUTOMATION] Network partition injected on ${data.resolved_host} (${data.resolved_ip}), attack UID: ${data.attack_uid}`,
-				'warn'
-			);
+			if (chaosId === 'container-kill') {
+				this.addLog(
+					`>>> [AUTOMATION] Container kill (SIGKILL) injected on ${data.resolved_host} (job: ${data.resolved_ip}, alloc: ${data.attack_uid})`,
+					'warn'
+				);
+			} else {
+				this.addLog(
+					`>>> [AUTOMATION] Network partition injected on ${data.resolved_host} (${data.resolved_ip}), attack UID: ${data.attack_uid}`,
+					'warn'
+				);
+			}
 		}
 
 		const initialFlowSteps: FlowStep[] = [
@@ -457,7 +485,11 @@ class ChaosService {
 	public async abort(): Promise<ActiveExecution | null> {
 		if (!this.activeExecution) return null;
 
-		if (this.activeExecution.attackUid && this.activeExecution.resolvedIp) {
+		if (
+			this.activeExecution.chaosId === 'network-partition' &&
+			this.activeExecution.attackUid &&
+			this.activeExecution.resolvedIp
+		) {
 			const { url, token } = this.getAutomationConfig();
 			let res: Response;
 			try {

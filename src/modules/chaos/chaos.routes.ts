@@ -2,6 +2,19 @@
 import { Elysia, t } from 'elysia';
 import { chaosService, ChaosHttpError, CHAOS_TYPES, SERVERS } from './chaos.service';
 
+export const ChaosIdSchema = t.Union([
+	t.Literal('network-partition'),
+	t.Literal('container-kill'),
+	t.Literal('disk-io'),
+	t.Literal('disk-space'),
+	t.Literal('dns-failure'),
+	t.Literal('oom'),
+	t.Literal('cpu-memory-stress'),
+	t.Literal('latency-injection'),
+	t.Literal('packet-chaos'),
+	t.Literal('dns-container')
+]);
+
 export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 	.get('/scenarios', () => ({
 		success: true,
@@ -44,9 +57,9 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 		},
 		{
 			body: t.Object({
-				chaosId: t.String(),
-				targetId: t.String(),
-				durationSec: t.Optional(t.Number())
+				chaosId: ChaosIdSchema,
+				targetId: t.String({ minLength: 1 }),
+				durationSec: t.Optional(t.Number({ minimum: 5, maximum: 300 }))
 			})
 		}
 	)
@@ -73,8 +86,8 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 		},
 		{
 			body: t.Object({
-				target: t.String(),
-				action: t.String()
+				target: t.String({ minLength: 1 }),
+				action: t.String({ minLength: 1 })
 			})
 		}
 	)
