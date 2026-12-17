@@ -37,3 +37,7 @@ export async function createNote(title: string, content: string) {
 export function listNotes() {
 	return withDbRetry(() => db.select().from(chaosNotes).orderBy(desc(chaosNotes.id)).limit(25));
 }
+
+export async function clearNotes() {
+	await withDbRetry(() => db.delete(chaosNotes));
+}

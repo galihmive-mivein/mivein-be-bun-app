@@ -1,7 +1,7 @@
 import { Elysia } from 'elysia';
 
 import { createNoteBody } from './notes.schema';
-import { createNote, listNotes } from './notes.service';
+import { clearNotes, createNote, listNotes } from './notes.service';
 
 const temporarilyUnavailable = { error: 'Database is temporarily unavailable. Retry after failover completes.' };
 
@@ -26,4 +26,13 @@ export const notesRoutes = new Elysia({ prefix: '/api/v1/notes' })
 			}
 		},
 		{ body: createNoteBody }
-	);
+	)
+	.delete('/', async ({ set }) => {
+		try {
+			await clearNotes();
+			return { success: true, message: 'All notes cleared.' };
+		} catch {
+			set.status = 503;
+			return temporarilyUnavailable;
+		}
+	});
