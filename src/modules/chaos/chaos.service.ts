@@ -84,12 +84,34 @@ interface AutomationInjectResponse {
 	expires_at: string;
 }
 
+export type StressMode = 'cpu' | 'memory' | 'both';
+
+export interface StressOptions {
+	stressMode?: StressMode;
+	cpuWorkers?: number;
+	memoryMb?: number;
+}
+
 export const CONTAINER_KILL_TARGETS = [
 	'cloudflared',
 	'haproxy',
 	'pgbouncer',
 	'backend-bun'
 ] as const;
+
+export const CPU_MEMORY_STRESS_TARGETS = [
+	'backend-bun',
+	'cloudflared',
+	'haproxy',
+	'pgbouncer'
+] as const;
+
+const STRESS_MAX_MEMORY_MB: Record<(typeof CPU_MEMORY_STRESS_TARGETS)[number], number> = {
+	'backend-bun': 256,
+	cloudflared: 128,
+	haproxy: 128,
+	pgbouncer: 128
+};
 
 export const NETWORK_PARTITION_TARGETS = ['db-primary', 'db-replica'] as const;
 
@@ -235,7 +257,7 @@ export const CHAOS_TYPES: ChaosType[] = [
 		whatItTests: 'Auto-scale trigger metrics, Nomad allocation exhaustion',
 		layer: 'nomad',
 		risk: 'medium',
-		compatibleServers: ['backend-bun', 'pgbouncer', 'nomad-autoscaler']
+		compatibleServers: ['backend-bun', 'cloudflared', 'haproxy', 'pgbouncer']
 	},
 	{
 		id: 'latency-injection',
@@ -383,7 +405,12 @@ class ChaosService {
 		return { url, token };
 	}
 
-	public async inject(chaosId: string, targetId: string, durationSec = 25): Promise<ActiveExecution> {
+	public async inject(
+		chaosId: string,
+		targetId: string,
+		durationSec = 25,
+		stressOptions: StressOptions = {}
+	): Promise<ActiveExecution> {
 		if (this.activeExecution?.status === 'RUNNING') {
 			throw new ChaosHttpError(409, `Chaos experiment '${this.activeExecution.id}' is already running on ${this.activeExecution.targetId}`);
 		}
@@ -408,8 +435,33 @@ class ChaosService {
 			}
 		}
 
-		if (chaosId === 'network-partition' || chaosId === 'container-kill') {
+		if (chaosId === 'cpu-memory-stress') {
+			if (!(CPU_MEMORY_STRESS_TARGETS as readonly string[]).includes(targetId)) {
+				throw new ChaosHttpError(422, `Target '${targetId}' is not allowed for cpu-memory-stress`);
+			}
+			if (durationSec < 5 || durationSec > 120) {
+				throw new ChaosHttpError(422, `durationSec for cpu-memory-stress must be between 5 and 120 seconds`);
+			}
+			const maxMem = STRESS_MAX_MEMORY_MB[targetId as (typeof CPU_MEMORY_STRESS_TARGETS)[number]];
+			const requestedMem = stressOptions.memoryMb ?? 128;
+			if (requestedMem > maxMem) {
+				throw new ChaosHttpError(422, `memoryMb (${requestedMem}MB) exceeds maximum (${maxMem}MB) for target '${targetId}'`);
+			}
+		}
+
+		if (chaosId === 'network-partition' || chaosId === 'container-kill' || chaosId === 'cpu-memory-stress') {
 			const { url, token } = this.getAutomationConfig();
+			const payload: Record<string, unknown> = {
+				execution_id: executionId,
+				chaos_type: chaosId,
+				target_id: targetId,
+				duration_sec: durationSec
+			};
+			if (chaosId === 'cpu-memory-stress') {
+				payload.stress_mode = stressOptions.stressMode ?? 'both';
+				payload.cpu_workers = stressOptions.cpuWorkers ?? 1;
+				payload.memory_mb = stressOptions.memoryMb ?? 128;
+			}
 			let res: Response;
 			try {
 				res = await fetch(`${url}/api/v1/chaos/inject`, {
@@ -418,12 +470,7 @@ class ChaosService {
 						'Content-Type': 'application/json',
 						...(token ? { Authorization: `Bearer ${token}` } : {})
 					},
-					body: JSON.stringify({
-						execution_id: executionId,
-						chaos_type: chaosId,
-						target_id: targetId,
-						duration_sec: durationSec
-					}),
+					body: JSON.stringify(payload),
 					signal: AbortSignal.timeout(10_000)
 				});
 			} catch (err) {
@@ -445,6 +492,11 @@ class ChaosService {
 			if (chaosId === 'container-kill') {
 				this.addLog(
 					`>>> [AUTOMATION] Container kill (SIGKILL) injected on ${data.resolved_host} (job: ${data.resolved_ip}, alloc: ${data.attack_uid})`,
+					'warn'
+				);
+			} else if (chaosId === 'cpu-memory-stress') {
+				this.addLog(
+					`>>> [AUTOMATION] CPU/Memory stress (${payload.stress_mode}) injected on ${data.resolved_host} (target: ${targetId}, alloc: ${data.attack_uid}, ${durationSec}s)`,
 					'warn'
 				);
 			} else {
@@ -486,11 +538,20 @@ class ChaosService {
 		if (!this.activeExecution) return null;
 
 		if (
-			this.activeExecution.chaosId === 'network-partition' &&
+			(this.activeExecution.chaosId === 'network-partition' ||
+				this.activeExecution.chaosId === 'cpu-memory-stress') &&
 			this.activeExecution.attackUid &&
 			this.activeExecution.resolvedIp
 		) {
 			const { url, token } = this.getAutomationConfig();
+			const abortBody: Record<string, string> = {
+				execution_id: this.activeExecution.id,
+				attack_uid: this.activeExecution.attackUid,
+				target_ip: this.activeExecution.resolvedIp
+			};
+			if (this.activeExecution.chaosId === 'cpu-memory-stress') {
+				abortBody.target_id = this.activeExecution.targetId;
+			}
 			let res: Response;
 			try {
 				res = await fetch(`${url}/api/v1/chaos/abort`, {
@@ -499,11 +560,7 @@ class ChaosService {
 						'Content-Type': 'application/json',
 						...(token ? { Authorization: `Bearer ${token}` } : {})
 					},
-					body: JSON.stringify({
-						execution_id: this.activeExecution.id,
-						attack_uid: this.activeExecution.attackUid,
-						target_ip: this.activeExecution.resolvedIp
-					}),
+					body: JSON.stringify(abortBody),
 					signal: AbortSignal.timeout(10_000)
 				});
 			} catch (err) {

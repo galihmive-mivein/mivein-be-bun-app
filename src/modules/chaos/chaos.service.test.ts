@@ -188,4 +188,101 @@ describe('ChaosService network-partition & container-kill delegation', () => {
 		}
 		expect(fetchCalled).toBe(false);
 	});
+
+	it('delegates cpu-memory-stress inject with stress params and abort to AUTOMATION_URL', async () => {
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			calls.push({ url, init });
+			if (url.endsWith('/inject')) {
+				return new Response(
+					JSON.stringify({
+						execution_id: 'exec-stress-1',
+						attack_uid: 'alloc-bun-stress-1',
+						resolved_host: 'nomad-worker-1',
+						resolved_ip: 'backend-bun',
+						status: 'running',
+						expires_at: new Date(Date.now() + 30_000).toISOString()
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({ status: 'aborted', execution_id: 'exec-stress-1' }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			});
+		}) as unknown as typeof fetch;
+
+		const res = await chaosRoutes.handle(
+			new Request('http://localhost/api/v1/chaos/inject', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					chaosId: 'cpu-memory-stress',
+					targetId: 'backend-bun',
+					durationSec: 30,
+					stressMode: 'both',
+					cpuWorkers: 2,
+					memoryMb: 128
+				})
+			})
+		);
+
+		expect(res.status).toBe(200);
+		expect(calls).toHaveLength(1);
+		const injectCall = calls[0]!;
+		expect(injectCall.url).toBe('http://automation-test.local:8000/api/v1/chaos/inject');
+		expect((injectCall.init?.headers as Record<string, string>)?.Authorization).toBe('Bearer test-bearer-token');
+		const injectBody = JSON.parse(String(injectCall.init?.body));
+		expect(injectBody.chaos_type).toBe('cpu-memory-stress');
+		expect(injectBody.target_id).toBe('backend-bun');
+		expect(injectBody.duration_sec).toBe(30);
+		expect(injectBody.stress_mode).toBe('both');
+		expect(injectBody.cpu_workers).toBe(2);
+		expect(injectBody.memory_mb).toBe(128);
+
+		const aborted = await chaosService.abort();
+		expect(aborted?.status).toBe('ABORTED');
+		expect(calls).toHaveLength(2);
+		const abortCall = calls[1]!;
+		expect(abortCall.url).toBe('http://automation-test.local:8000/api/v1/chaos/abort');
+		const abortBody = JSON.parse(String(abortCall.init?.body));
+		expect(abortBody.attack_uid).toBe('alloc-bun-stress-1');
+		expect(abortBody.target_id).toBe('backend-bun');
+	});
+
+	it('maps 409 lock/HA error and 502 provider error without marking activeExecution RUNNING', async () => {
+		globalThis.fetch = (async () => new Response('HA guard rejected', { status: 409 })) as unknown as typeof fetch;
+		await expect(chaosService.inject('cpu-memory-stress', 'backend-bun', 30)).rejects.toMatchObject({
+			statusCode: 409
+		});
+		expect(chaosService.getActiveExecution()).toBeNull();
+
+		globalThis.fetch = (async () => new Response('stress-ng missing', { status: 502 })) as unknown as typeof fetch;
+		await expect(chaosService.inject('cpu-memory-stress', 'backend-bun', 30)).rejects.toMatchObject({
+			statusCode: 502
+		});
+		expect(chaosService.getActiveExecution()).toBeNull();
+	});
+
+	it('rejects disallowed targets and memory caps for cpu-memory-stress without calling upstream', async () => {
+		let fetchCalled = false;
+		globalThis.fetch = (async () => {
+			fetchCalled = true;
+			return new Response('{}', { status: 200 });
+		}) as unknown as typeof fetch;
+
+		for (const forbidden of ['consul', 'terraform-backend', 'db-primary', 'observer', 'automation']) {
+			await expect(chaosService.inject('cpu-memory-stress', forbidden, 30)).rejects.toMatchObject({
+				statusCode: 422
+			});
+		}
+		await expect(
+			chaosService.inject('cpu-memory-stress', 'haproxy', 30, { memoryMb: 256 })
+		).rejects.toMatchObject({ statusCode: 422 });
+		await expect(chaosService.inject('cpu-memory-stress', 'backend-bun', 150)).rejects.toMatchObject({
+			statusCode: 422
+		});
+		expect(fetchCalled).toBe(false);
+	});
 });

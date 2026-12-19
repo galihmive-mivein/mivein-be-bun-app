@@ -1,19 +1,9 @@
 // src/modules/chaos/chaos.routes.ts
 import { Elysia, t } from 'elysia';
+import { ChaosIdSchema, ChaosInjectBodySchema } from './chaos.schema';
 import { chaosService, ChaosHttpError, CHAOS_TYPES, SERVERS } from './chaos.service';
 
-export const ChaosIdSchema = t.Union([
-	t.Literal('network-partition'),
-	t.Literal('container-kill'),
-	t.Literal('disk-io'),
-	t.Literal('disk-space'),
-	t.Literal('dns-failure'),
-	t.Literal('oom'),
-	t.Literal('cpu-memory-stress'),
-	t.Literal('latency-injection'),
-	t.Literal('packet-chaos'),
-	t.Literal('dns-container')
-]);
+export { ChaosIdSchema };
 
 export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 	.get('/scenarios', () => ({
@@ -38,9 +28,13 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 	.post(
 		'/inject',
 		async ({ body, set }) => {
-			const { chaosId, targetId, durationSec } = body;
+			const { chaosId, targetId, durationSec, stressMode, cpuWorkers, memoryMb } = body;
 			try {
-				const execution = await chaosService.inject(chaosId, targetId, durationSec ?? 25);
+				const execution = await chaosService.inject(chaosId, targetId, durationSec ?? (chaosId === 'cpu-memory-stress' ? 30 : 25), {
+					stressMode,
+					cpuWorkers,
+					memoryMb
+				});
 				return {
 					success: true,
 					message: `Fault injection triggered on ${targetId}`,
@@ -56,11 +50,7 @@ export const chaosRoutes = new Elysia({ prefix: '/api/v1/chaos' })
 			}
 		},
 		{
-			body: t.Object({
-				chaosId: ChaosIdSchema,
-				targetId: t.String({ minLength: 1 }),
-				durationSec: t.Optional(t.Number({ minimum: 5, maximum: 300 }))
-			})
+			body: ChaosInjectBodySchema
 		}
 	)
 	.post(
