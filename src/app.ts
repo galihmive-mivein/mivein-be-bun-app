@@ -15,7 +15,8 @@ export const app = new Elysia()
 	.use(
 		cors({
 			origin: allowedOrigins,
-			methods: ['GET', 'POST', 'OPTIONS']
+			methods: ['GET', 'POST', 'OPTIONS'],
+			allowedHeaders: ['Content-Type', 'Authorization']
 		})
 	)
 	.get('/', () => ({
