@@ -21,6 +21,8 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000
 
+RUN apk add --no-cache stress-ng
+
 COPY --from=deps --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/dist ./dist
 COPY --chown=bun:bun package.json ./
