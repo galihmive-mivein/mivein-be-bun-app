@@ -99,10 +99,18 @@ export const CONTAINER_KILL_TARGETS = [
 	'backend-bun'
 ] as const;
 
-export const CPU_MEMORY_STRESS_TARGETS = ['backend-bun'] as const;
+export const CPU_MEMORY_STRESS_TARGETS = [
+	'backend-bun',
+	'cloudflared',
+	'haproxy',
+	'pgbouncer'
+] as const;
 
 const STRESS_MAX_MEMORY_MB: Record<(typeof CPU_MEMORY_STRESS_TARGETS)[number], number> = {
-	'backend-bun': 256
+	'backend-bun': 256,
+	cloudflared: 128,
+	haproxy: 128,
+	pgbouncer: 128
 };
 
 export const NETWORK_PARTITION_TARGETS = ['db-primary', 'db-replica'] as const;
@@ -249,7 +257,7 @@ export const CHAOS_TYPES: ChaosType[] = [
 		whatItTests: 'Auto-scale trigger metrics, Nomad allocation exhaustion',
 		layer: 'nomad',
 		risk: 'medium',
-		compatibleServers: ['backend-bun']
+		compatibleServers: ['backend-bun', 'cloudflared', 'haproxy', 'pgbouncer']
 	},
 	{
 		id: 'latency-injection',
