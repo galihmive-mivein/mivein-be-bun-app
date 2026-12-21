@@ -265,6 +265,12 @@ describe('ChaosService network-partition & container-kill delegation', () => {
 		expect(chaosService.getActiveExecution()).toBeNull();
 	});
 
+	it('exposes exact compatibleServers for cpu-memory-stress', () => {
+		const stress = CHAOS_TYPES.find((c) => c.id === 'cpu-memory-stress');
+		expect(stress).toBeDefined();
+		expect(stress?.compatibleServers).toEqual(['backend-bun']);
+	});
+
 	it('rejects disallowed targets and memory caps for cpu-memory-stress without calling upstream', async () => {
 		let fetchCalled = false;
 		globalThis.fetch = (async () => {
@@ -272,13 +278,22 @@ describe('ChaosService network-partition & container-kill delegation', () => {
 			return new Response('{}', { status: 200 });
 		}) as unknown as typeof fetch;
 
-		for (const forbidden of ['consul', 'terraform-backend', 'db-primary', 'observer', 'automation']) {
+		for (const forbidden of [
+			'cloudflared',
+			'haproxy',
+			'pgbouncer',
+			'consul',
+			'terraform-backend',
+			'db-primary',
+			'observer',
+			'automation'
+		]) {
 			await expect(chaosService.inject('cpu-memory-stress', forbidden, 30)).rejects.toMatchObject({
 				statusCode: 422
 			});
 		}
 		await expect(
-			chaosService.inject('cpu-memory-stress', 'haproxy', 30, { memoryMb: 256 })
+			chaosService.inject('cpu-memory-stress', 'backend-bun', 30, { memoryMb: 512 })
 		).rejects.toMatchObject({ statusCode: 422 });
 		await expect(chaosService.inject('cpu-memory-stress', 'backend-bun', 150)).rejects.toMatchObject({
 			statusCode: 422
